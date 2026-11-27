@@ -95,6 +95,38 @@ class TestLoopErrorFeedback(unittest.TestCase):
         self.assertIn("query", tool_content)
 
 
+class TestUpstreamGatewayRetry(unittest.TestCase):
+    """502 upstream errors (Featherless "Produced No Output") are retried in the
+    OpenAI-compatible loop."""
+
+    @patch("agent.openai_tools.sleep_interruptible", return_value=False)
+    def test_502_retries_then_succeeds(self, mock_sleep):
+        mock_client = MagicMock()
+        msg = MagicMock()
+        msg.content = "final answer"
+        msg.tool_calls = None
+        ok = MagicMock()
+        ok.choices = [MagicMock(message=msg)]
+        mock_client.chat.completions.create.side_effect = [
+            Exception("502 Upstream Error from Featherless: Produced No Output. Please try again."),
+            ok,
+        ]
+        on_complete = MagicMock()
+
+        with patch("agent.openai_tools.get_config", side_effect=_mock_config):
+            result = agent_runner.execute_openai_compatible_llm(
+                mock_client, "gpt-4o", [], {}, "hello",
+                MagicMock(), "session-1", "msg-1", "messages_out",
+                on_complete=on_complete,
+            )
+
+        self.assertEqual(result, "final answer")
+        self.assertEqual(mock_client.chat.completions.create.call_count, 2)
+        mock_sleep.assert_called_once_with(5.0)
+        feedbacks = [c[0][0] for c in on_complete.call_args_list]
+        self.assertTrue(any("Upstream provider error (502" in f for f in feedbacks))
+
+
 class TestRateLimitRetry(unittest.TestCase):
     """429 rate-limit / quota errors are retried with real-time feedback before
     propagating to the model fallback chain."""

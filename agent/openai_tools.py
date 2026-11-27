@@ -98,6 +98,28 @@ def _is_service_unavailable_error(error: Exception) -> bool:
     )
 
 
+def _is_upstream_gateway_error(error: Exception) -> bool:
+    """True for HTTP 502 gateway errors from an upstream model provider.
+
+    Example (Featherless, via the gateway)::
+
+        502 Upstream Error from Featherless ... Produced No Output. Please try again.
+
+    These are transient: the provider returned an empty/failed generation, and
+    a new attempt usually succeeds. Retried with the same back-off as 503.
+    """
+    error_str = str(error)
+    lowered = error_str.lower()
+    code = getattr(error, "code", None) or getattr(error, "status_code", None)
+    return (
+        code == 502
+        or re.search(r"\b502\b", error_str) is not None
+        or "upstream error" in lowered
+        or "produced no output" in lowered
+        or "bad gateway" in lowered
+    )
+
+
 def _wait_seconds_for_unavailable(attempt: int) -> float:
     """Exponential back-off for the n-th (0-based) 503 retry."""
     return min(_UNAVAILABLE_BASE_WAIT * (2 ** attempt), _UNAVAILABLE_MAX_WAIT)
@@ -395,6 +417,14 @@ def execute_openai_compatible_llm(
                     wait_seconds = _wait_seconds_for_unavailable(retry_attempt)
                     retry_feedback = (
                         f"⏳ Model overloaded (503) on attempt {retry_attempt + 1}/{_API_CALL_MAX_RETRIES}. "
+                        f"Waiting {wait_seconds:.0f}s to retry..."
+                    )
+                elif _is_upstream_gateway_error(e):
+                    if retry_attempt >= _API_CALL_MAX_RETRIES - 1:
+                        raise e  # retries exhausted: propagate for model fallback
+                    wait_seconds = _wait_seconds_for_unavailable(retry_attempt)
+                    retry_feedback = (
+                        f"⏳ Upstream provider error (502, no output) on attempt {retry_attempt + 1}/{_API_CALL_MAX_RETRIES}. "
                         f"Waiting {wait_seconds:.0f}s to retry..."
                     )
                 else:

@@ -307,6 +307,7 @@ def _invoke_with_retry(executor, payload, callback, cursor, table, session_id,
         _is_provider_balance_error,
         _is_rate_limit_error,
         _is_service_unavailable_error,
+        _is_upstream_gateway_error,
         _wait_seconds_for_rate_limit,
         _wait_seconds_for_unavailable,
     )
@@ -350,6 +351,14 @@ def _invoke_with_retry(executor, payload, callback, cursor, table, session_id,
                 wait_seconds = _wait_seconds_for_unavailable(retry_attempt)
                 retry_feedback = (
                     f"⏳ Model overloaded (503) on attempt {retry_attempt + 1}/{_API_CALL_MAX_RETRIES}. "
+                    f"Waiting {wait_seconds:.0f}s to retry..."
+                )
+            elif _is_upstream_gateway_error(e):
+                if retry_attempt >= _API_CALL_MAX_RETRIES - 1:
+                    raise e
+                wait_seconds = _wait_seconds_for_unavailable(retry_attempt)
+                retry_feedback = (
+                    f"⏳ Upstream provider error (502, no output) on attempt {retry_attempt + 1}/{_API_CALL_MAX_RETRIES}. "
                     f"Waiting {wait_seconds:.0f}s to retry..."
                 )
             else:

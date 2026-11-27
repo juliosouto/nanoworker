@@ -760,6 +760,56 @@ class TestRunnerUnavailableRetry(unittest.TestCase):
         self.assertEqual(waits, [5.0, 10.0, 20.0, 40.0])
 
 
+FEATHERLESS_502 = (
+    "502 Upstream Error from Featherless: Produced No Output. Please try again."
+)
+
+
+class TestRunnerUpstreamGatewayRetry(unittest.TestCase):
+    """502 "Upstream Error ... Produced No Output" errors are retried with back-off."""
+
+    def _executor(self, outcomes):
+        executor = MagicMock()
+        executor.invoke.side_effect = outcomes
+        return executor
+
+    def _invoke(self, executor, waits, feedback):
+        def fake_sleep(seconds):
+            waits.append(seconds)
+            return False
+
+        with patch.object(runner, "sleep_interruptible", side_effect=fake_sleep), \
+             patch("agent.db_feedback.insert_feedback",
+                   side_effect=lambda *a: feedback.append(a[-1])):
+            return runner._invoke_with_retry(
+                executor, {}, MagicMock(), None, "messages_out", "sid", "mid", None
+            )
+
+    def test_detects_featherless_502(self):
+        from agent.openai_tools import _is_upstream_gateway_error
+
+        self.assertTrue(_is_upstream_gateway_error(Exception(FEATHERLESS_502)))
+        self.assertTrue(_is_upstream_gateway_error(Exception("Produced No Output")))
+        self.assertFalse(_is_upstream_gateway_error(Exception("400 bad request")))
+
+    def test_retries_then_succeeds(self):
+        waits, feedback = [], []
+        executor = self._executor(
+            [Exception(FEATHERLESS_502), Exception(FEATHERLESS_502), {"output": "ok"}]
+        )
+        self.assertEqual(self._invoke(executor, waits, feedback), {"output": "ok"})
+        self.assertEqual(waits, [5.0, 10.0])
+        self.assertIn("Upstream provider error (502", feedback[0])
+
+    def test_gives_up_after_the_last_attempt(self):
+        waits, feedback = [], []
+        executor = self._executor([Exception(FEATHERLESS_502)] * 5)
+        with self.assertRaises(Exception):
+            self._invoke(executor, waits, feedback)
+        self.assertEqual(executor.invoke.call_count, 5)
+        self.assertEqual(waits, [5.0, 10.0, 20.0, 40.0])
+
+
 class TestFallbackPromptContract(unittest.TestCase):
     """A fallback model gets the JSON contract the first model did not need."""
 
