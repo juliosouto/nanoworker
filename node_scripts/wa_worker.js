@@ -663,7 +663,8 @@ async function forwardInbound(msg, msgContent, flow, mentionedJids, nativeMentio
 }
 
 async function connectToWhatsApp() {
-    const logger = pino({ level: 'silent' });
+    // Set WA_LOG_LEVEL=debug to see Baileys' own logs (retries, decryption, receipts).
+    const logger = pino({ level: process.env.WA_LOG_LEVEL || 'silent' });
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
 
     let version;
@@ -686,7 +687,11 @@ async function connectToWhatsApp() {
         // sends a read receipt — only explicit readMessages() calls would.
         markOnlineOnConnect: false,
         // Answers re-send requests from the account's other devices (see sentMessageStore).
-        getMessage: async (key) => sentMessageStore.get(key.id),
+        getMessage: async (key) => {
+            const stored = sentMessageStore.get(key.id);
+            console.log(`[Baileys Retry] Another device asked to re-send ${key.id} in ${key.remoteJid}: ${stored ? 'found, re-sending' : 'NOT in store'}`);
+            return stored;
+        },
         cachedGroupMetadata: getCachedGroupMetadata
     });
 
