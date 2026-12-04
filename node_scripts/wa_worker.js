@@ -664,7 +664,9 @@ async function forwardInbound(msg, msgContent, flow, mentionedJids, nativeMentio
 
 async function connectToWhatsApp() {
     // Set WA_LOG_LEVEL=debug to see Baileys' own logs (retries, decryption, receipts).
-    const logger = pino({ level: process.env.WA_LOG_LEVEL || 'silent' });
+    const logLevel = process.env.WA_LOG_LEVEL || 'silent';
+    console.log(`[Baileys] Log level: ${logLevel}`);
+    const logger = pino({ level: logLevel });
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
 
     let version;
@@ -693,6 +695,30 @@ async function connectToWhatsApp() {
             return stored;
         },
         cachedGroupMetadata: getCachedGroupMetadata
+    });
+
+    // Diagnostic: log every receipt for a message the bot sent (delivered, read,
+    // retry requests...) and which device it came from. Our own other devices
+    // (e.g. WhatsApp Web) show up with our own number/LID and a device suffix.
+    sock.ws.on('CB:receipt', (node) => {
+        try {
+            const attrs = node.attrs || {};
+            const ids = [attrs.id];
+            if (Array.isArray(node.content)) {
+                for (const child of node.content) {
+                    if (child.tag === 'list' && Array.isArray(child.content)) {
+                        for (const item of child.content) {
+                            if (item.tag === 'item' && item.attrs?.id) ids.push(item.attrs.id);
+                        }
+                    }
+                }
+            }
+            const ours = ids.filter(id => id && botSentMsgIds.has(id));
+            if (!ours.length) return;
+            console.log(`[Baileys Receipt] ${ours.join(',')} type=${attrs.type || 'delivery'} from=${attrs.from} participant=${attrs.participant || '-'} recipient=${attrs.recipient || '-'}`);
+        } catch (err) {
+            console.warn('[Baileys Receipt] Failed to log receipt:', err.message);
+        }
     });
 
     // Drop cached group metadata when the group changes so the next send re-fetches it.
