@@ -17,6 +17,48 @@ const botSentMsgIds = new Set();
 const typingIntervals = {};
 const typingTimeouts = {};
 
+// ---- Retry support for other linked devices (e.g. WhatsApp Web) ----
+// Every message the bot sends is encrypted per device. When another device of the
+// same account (WhatsApp Web on the computer) fails to decrypt it, which is common in
+// groups, it asks the sender to re-send. Baileys answers that request through the
+// getMessage callback; without it the request is ignored and WhatsApp Web keeps
+// showing "Waiting for this message" forever. So we keep the content of recently
+// sent messages in memory, keyed by message id.
+const SENT_MESSAGE_STORE_LIMIT = 2000;
+const sentMessageStore = new Map();
+
+function rememberSentMessage(sentMsg) {
+    const id = sentMsg?.key?.id;
+    if (!id || !sentMsg.message) return;
+    sentMessageStore.delete(id);
+    sentMessageStore.set(id, sentMsg.message);
+    while (sentMessageStore.size > SENT_MESSAGE_STORE_LIMIT) {
+        sentMessageStore.delete(sentMessageStore.keys().next().value);
+    }
+}
+
+// Group participant lists, cached so group sends encrypt for an up-to-date set of
+// devices without querying WhatsApp on every message.
+const GROUP_METADATA_TTL_MS = 5 * 60 * 1000;
+const groupMetadataCache = new Map();
+
+async function getCachedGroupMetadata(jid) {
+    const cached = groupMetadataCache.get(jid);
+    if (cached && Date.now() - cached.ts < GROUP_METADATA_TTL_MS) {
+        return cached.meta;
+    }
+    if (!sock) return undefined;
+    try {
+        const meta = await sock.groupMetadata(jid);
+        groupMetadataCache.set(jid, { meta, ts: Date.now() });
+        return meta;
+    } catch (err) {
+        console.warn(`[Baileys] Failed to fetch group metadata for ${jid}: ${err.message}`);
+        // undefined lets Baileys fetch the metadata on its own
+        return undefined;
+    }
+}
+
 function ensureJidSuffix(jid) {
     if (!jid) return jid;
     if (jid.includes('@')) return jid;
@@ -642,7 +684,20 @@ async function connectToWhatsApp() {
         // Keeps the account "offline" so the phone keeps receiving notifications
         // and messages remain unread. Reading/routing messages locally never
         // sends a read receipt — only explicit readMessages() calls would.
-        markOnlineOnConnect: false
+        markOnlineOnConnect: false,
+        // Answers re-send requests from the account's other devices (see sentMessageStore).
+        getMessage: async (key) => sentMessageStore.get(key.id),
+        cachedGroupMetadata: getCachedGroupMetadata
+    });
+
+    // Drop cached group metadata when the group changes so the next send re-fetches it.
+    sock.ev.on('groups.update', (updates) => {
+        for (const update of updates) {
+            if (update.id) groupMetadataCache.delete(update.id);
+        }
+    });
+    sock.ev.on('group-participants.update', (update) => {
+        if (update.id) groupMetadataCache.delete(update.id);
     });
 
     sock.ev.on('connection.update', (update) => {
@@ -829,6 +884,7 @@ app.post('/send', async (req, res) => {
             }
         }
 
+        rememberSentMessage(sentMsg);
         // An edited message keeps its original id; report that one so the
         // caller can keep editing the same message.
         const msgId = edited ? edit_msg_id : (sentMsg?.key?.id || edit_msg_id || null);
@@ -991,6 +1047,7 @@ app.post('/send_file', async (req, res) => {
         }
 
         const sentMsg = await sock.sendMessage(targetJid, messagePayload);
+        rememberSentMessage(sentMsg);
         const msgKey = sentMsg && sentMsg.key ? sentMsg.key.id : null;
         if (msgKey) {
             botSentMsgIds.add(msgKey);
@@ -1035,6 +1092,7 @@ app.post('/send_audio', async (req, res) => {
         };
 
         const sentMsg = await sock.sendMessage(targetJid, messagePayload);
+        rememberSentMessage(sentMsg);
         if (sentMsg && sentMsg.key && sentMsg.key.id) {
             botSentMsgIds.add(sentMsg.key.id);
             if (botSentMsgIds.size > 1000) botSentMsgIds.clear();
@@ -1086,6 +1144,7 @@ app.post('/send_poll', async (req, res) => {
         };
 
         const sentMsg = await sock.sendMessage(targetJid, pollPayload);
+        rememberSentMessage(sentMsg);
         const msgKey = sentMsg && sentMsg.key ? sentMsg.key.id : null;
         if (msgKey) {
             botSentMsgIds.add(msgKey);
