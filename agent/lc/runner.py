@@ -528,6 +528,12 @@ def run_langchain_llm(
     media, skipped = _media_blocks(content, is_gemini, image_input)
     if media:
         payload["input_media"] = [HumanMessage(content=media)]
+        # Without this, models told about the file path (and planner steps)
+        # called analyze_image to read a picture they already had.
+        payload["input"] += (
+            "\n\n[The attachment(s) of this message are included below and you can see "
+            "them: read their text, describe or analyze them yourself, with no tool]"
+        )
     if skipped:
         logger.info("LangChain runner: attachment(s) not sent to %s: %s", model_name, skipped)
         payload["input"] += "\n\n" + "\n".join(

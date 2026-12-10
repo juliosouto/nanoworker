@@ -367,8 +367,13 @@ class TestRunnerMedia(unittest.TestCase):
 
     def test_image_sent_after_the_text(self):
         msgs = self._run([self.IMG, "what is this?"], "google")
-        self.assertEqual(msgs[-2].content, "what is this?")
+        self.assertTrue(msgs[-2].content.startswith("what is this?"))
         self.assertEqual(msgs[-1].content[0]["type"], "media")
+
+    def test_sent_attachment_is_noted_as_visible(self):
+        # Otherwise the model called analyze_image to read a photo it already had.
+        msgs = self._run([self.IMG, "what is this?"], "openrouter", image_input=True)
+        self.assertIn("you can see them", msgs[-2].content)
 
     def test_skipped_attachment_is_noted_in_the_prompt(self):
         msgs = self._run([self.IMG, "what is this?"], "openrouter", image_input=False)

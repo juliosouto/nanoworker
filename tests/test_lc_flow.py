@@ -278,6 +278,25 @@ class TestPlanner(_FlowCase):
         self.assertIn("1. Call weather for Rio", sent[1])
         self.assertIn("PLAN:\n1. Call weather for Rio", self.eval_inputs[0][2])
 
+    def test_planner_knows_the_executor_sees_the_attachment(self):
+        """Otherwise it planned analyze_image to read a WhatsApp photo."""
+        from google.genai import types
+
+        image = types.Part.from_bytes(data=b"fake png", mime_type="image/png")
+        self.planner_mode = "always"
+        self.plans = [json.dumps({"needs_plan": True, "steps": ["Answer the user"]})]
+        self.answers = ["It says hi."]
+        self.verdicts = [_verdict("done")]
+        with patch("agent.autonomous_loop.get_config", return_value="3"):
+            execute_autonomous_loop(
+                self.history, {"system_instruction": "sys", "tools": [weather]},
+                [image, REQUEST], ["m1"], self.cursor, "sid", "mid", is_ide=False,
+            )
+        _, prompt, plan_input = self.plan_inputs[0]
+        self.assertIn("Never plan a tool only to view, read or describe an attachment", prompt)
+        self.assertIn("ATTACHED TO THE REQUEST (the assistant sees them directly): image/png",
+                      plan_input)
+
     def test_usage_is_tagged_per_node(self):
         self.planner_mode = "always"
         self.plans = [self.PLAN]

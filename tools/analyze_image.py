@@ -21,8 +21,9 @@ _MIME_BY_EXT = {
 def analyze_image(image_path: str, question: str = "Describe this image in detail.") -> str:
     """
     Looks at a local image with the vision model and answers a question about it (describe a screenshot, read text in it, check a crop).
-    Use this tool when you need to SEE an image: describe screenshots, verify a crop_image/browser_screenshot
-    result, read text inside images, or answer questions about visual content.
+    Use it only for images you produced or found yourself (browser_screenshot, crop_image, a downloaded file)
+    and need to SEE. Never for images attached to the user's message: you already see those, so read
+    their text and describe them yourself.
     
     Args:
         image_path: ABSOLUTE path of the image file (e.g. as returned by browser_screenshot).

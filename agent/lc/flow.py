@@ -71,6 +71,16 @@ def _user_request(initial_content) -> str:
     return _content_to_text(initial_content, sep="\n\n")
 
 
+def _attachment_mimes(initial_content) -> list:
+    """MIME types of the media parts (inline bytes or file URI) of the message."""
+    mimes = []
+    for part in initial_content if isinstance(initial_content, list) else []:
+        data = getattr(part, "inline_data", None) or getattr(part, "file_data", None)
+        if data is not None:
+            mimes.append(getattr(data, "mime_type", None) or "application/octet-stream")
+    return mimes
+
+
 def retry_instruction(verdict) -> str:
     """The message sent back to the executor for another round."""
     lines = ["Your previous answer does not fully address the request yet."]
@@ -97,7 +107,7 @@ def plan_message(steps) -> str:
 
 def build_flow(*, history, config_kwargs, models_to_try, evaluator_models, cursor,
                session_id, message_in_id, is_ide, limit, user_request, emit,
-               planner_mode="off", planner_models=(), show_plan=True):
+               planner_mode="off", planner_models=(), show_plan=True, attachments=()):
     """Compile the flow graph for one incoming message."""
     from langgraph.graph import END, START, StateGraph
 
@@ -114,7 +124,7 @@ def build_flow(*, history, config_kwargs, models_to_try, evaluator_models, curso
         with _stage("planner"):
             steps = planner.make_plan(
                 user_request, tool_funcs, planner_mode, planner_models,
-                cursor, session_id, message_in_id, is_ide,
+                cursor, session_id, message_in_id, is_ide, attachments=attachments,
             )
         if not steps:
             return {"plan": []}
@@ -254,6 +264,7 @@ def run_agent_flow(history, config_kwargs, initial_content, models_to_try, curso
         planner_mode=lc_settings.planner_mode(),
         planner_models=[planner_model] if planner_model else list(models_to_try),
         show_plan=show_plan_in_chat,
+        attachments=_attachment_mimes(initial_content),
     )
     send_content = list(initial_content) if isinstance(initial_content, list) else [initial_content]
     # plan once, then execute + evaluate + retry per round, plus slack.

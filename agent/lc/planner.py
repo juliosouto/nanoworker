@@ -40,6 +40,7 @@ class Plan(BaseModel):
 PLANNER_PROMPT = """You plan the work of an AI assistant before it starts.
 Given the user's request and the tools the assistant can use, write the shortest list of concrete steps that fully answers the request: which tool to call for what, and in what order. The last step is answering the user.
 Use only the tools listed. If information only the user can give is missing, the single step is asking the user for it.
+Images, video, audio and documents attached to the request are given to the assistant directly and it can see them: reading text in them (OCR), describing or analyzing them needs no tool. Never plan a tool only to view, read or describe an attachment.
 {mode_rule}
 Reply with only a JSON object, no markdown:
 {{"needs_plan": <boolean>, "steps": ["<step 1>", "<step 2>"]}}"""
@@ -60,8 +61,15 @@ def _tools_text(tool_funcs) -> str:
     return "\n".join(lines) or "(no tools)"
 
 
-def build_planner_input(user_request: str, tool_funcs) -> str:
-    return f"USER REQUEST:\n{user_request}\n\nTOOLS:\n{_tools_text(tool_funcs)}"
+def build_planner_input(user_request: str, tool_funcs, attachments=()) -> str:
+    """``attachments``: MIME types of the media sent with the request."""
+    text = f"USER REQUEST:\n{user_request}"
+    if attachments:
+        text += (
+            f"\n\nATTACHED TO THE REQUEST (the assistant sees them directly): "
+            f"{', '.join(attachments)}"
+        )
+    return f"{text}\n\nTOOLS:\n{_tools_text(tool_funcs)}"
 
 
 def parse_plan(raw_text) -> Optional[Plan]:
@@ -82,7 +90,7 @@ def format_plan(steps: List[str]) -> str:
 
 
 def make_plan(user_request, tool_funcs, mode, models, cursor, session_id, message_in_id,
-              is_ide) -> List[str]:
+              is_ide, attachments=()) -> List[str]:
     """Steps for the request, or [] when no plan is needed or none could be made.
 
     ``mode`` is 'auto' (the planner may decide a plan is not needed) or 'always'.
@@ -91,7 +99,7 @@ def make_plan(user_request, tool_funcs, mode, models, cursor, session_id, messag
     from agent.openai_tools import reset_has_fallback_model, set_has_fallback_model
 
     prompt = PLANNER_PROMPT.format(mode_rule=_ALWAYS_RULE if mode == "always" else _AUTO_RULE)
-    planner_input = build_planner_input(user_request, tool_funcs)
+    planner_input = build_planner_input(user_request, tool_funcs, attachments)
     for i, model_name in enumerate(models):
         # A 503 fails over fast while another model follows (same as the executor).
         fallback_token = set_has_fallback_model(i < len(models) - 1)
